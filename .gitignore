@@ -1,0 +1,47 @@
+# ── Python ────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# ── Sanal Ortamlar ────────────────────────────────────────────
+.venv/
+venv/
+env/
+dashboard/venv/
+*.egg-info/
+
+# ── Ortam & Gizli Bilgiler ────────────────────────────────────
+.env
+*.key
+*.pem
+*.p12
+
+# ── Veritabanı ───────────────────────────────────────────────
+data/sentinel.db
+data/sentinel.db-wal
+data/sentinel.db-shm
+
+# ── Log Dosyaları ────────────────────────────────────────────
+*.log
+!data/sample_access.log
+
+# ── IDE / Editör ─────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ── Test & Coverage ──────────────────────────────────────────
+.pytest_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# ── Build & Dist ─────────────────────────────────────────────
+dist/
+build/
+*.egg

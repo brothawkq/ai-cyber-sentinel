@@ -1,0 +1,85 @@
+{
+  "_comment": "AI Cyber Sentinel — Saldırı İmzaları v2.0. Yeni kural eklemek için Python bilmene gerek yok.",
+  "patterns": [
+
+    {
+      "id": "SQLI_001",
+      "name": "SQL Injection",
+      "severity": "critical",
+      "description": "URL'de SQL anahtar kelimesi veya özel karakter dizisi tespit edildi",
+      "regex": "(?i)(union\\s+select|select\\s+\\*|drop\\s+table|insert\\s+into|'\\s*or\\s*'1'\\s*=\\s*'1|--\\s*$|;\\s*drop|xp_cmdshell|exec\\s*\\()"
+    },
+
+    {
+      "id": "PATH_001",
+      "name": "Path Traversal",
+      "severity": "high",
+      "description": "Dizin geçiş saldırısı — hassas sistem dosyalarına erişim girişimi",
+      "regex": "(\\.\\./|\\.\\.|%2e%2e%2f|%252e%252e|/etc/passwd|/etc/shadow|/windows/win\\.ini)"
+    },
+
+    {
+      "id": "XSS_001",
+      "name": "Cross-Site Scripting (XSS)",
+      "severity": "high",
+      "description": "URL'de script enjeksiyon payload'ı tespit edildi",
+      "regex": "(?i)(<script|javascript:|onerror=|onload=|alert\\s*\\(|document\\.cookie|<img[^>]+src[^>]*=)"
+    },
+
+    {
+      "id": "CMD_001",
+      "name": "Command Injection",
+      "severity": "critical",
+      "description": "İşletim sistemi komutu çalıştırma girişimi",
+      "regex": "(?i)(;\\s*(ls|cat|wget|curl|chmod|bash|sh|python|perl|ruby)|\\|\\s*(ls|cat|id|whoami)|`[^`]*`|\\$\\([^)]*\\))"
+    },
+
+    {
+      "id": "SCAN_001",
+      "name": "Scanner / Automated Tool",
+      "severity": "medium",
+      "description": "Bilinen zafiyet tarayıcısı User-Agent veya tipik tarama URL'si tespit edildi",
+      "regex": "(?i)(nikto|sqlmap|nmap|masscan|zgrab|dirbuster|gobuster|wfuzz|hydra|metasploit|\\.git/HEAD|\\.env(\\?|\\s|$)|wp-login\\.php|phpMyAdmin)"
+    },
+
+    {
+      "id": "LFI_001",
+      "name": "Local File Inclusion",
+      "severity": "critical",
+      "description": "Yerel dosya dahil etme saldırısı",
+      "regex": "(?i)(php://filter|php://input|data://|expect://|file:///|/proc/self/environ|/var/log/)"
+    },
+
+    {
+      "id": "RCE_001",
+      "name": "Remote Code Execution",
+      "severity": "critical",
+      "description": "Uzaktan kod çalıştırma girişimi — shell payload veya kod enjeksiyonu tespit edildi",
+      "regex": "(?i)(\\$\\{.*\\}|\\{\\{.*\\}\\}|%24%7b|eval\\s*\\(|base64_decode\\s*\\(|system\\s*\\(|passthru\\s*\\(|shell_exec\\s*\\(|popen\\s*\\(|proc_open\\s*\\(|assert\\s*\\(.*\\$|preg_replace.*\\/e|call_user_func|Runtime\\.exec|ProcessBuilder|java\\.lang\\.Runtime)"
+    },
+
+    {
+      "id": "SSRF_001",
+      "name": "Server-Side Request Forgery (SSRF)",
+      "severity": "critical",
+      "description": "Sunucuyu iç ağa veya bulut metadata servisine istek yaptırma girişimi",
+      "regex": "(?i)(169\\.254\\.169\\.254|metadata\\.google\\.internal|localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|::1|internal|intranet|192\\.168\\.|10\\.0\\.|172\\.(1[6-9]|2[0-9]|3[0-1])\\.|file://|dict://|gopher://|ftp://[^\\s]*@)"
+    },
+
+    {
+      "id": "BACKUP_001",
+      "name": "Sensitive File Scan",
+      "severity": "high",
+      "description": "Yedek dosya, konfigürasyon veya SSH anahtarı taraması tespit edildi",
+      "regex": "(?i)(\\.(bak|backup|old|orig|save|swp|tmp|sql|dump|gz|tar|zip|rar|7z)$|\\.ssh/(id_rsa|id_dsa|authorized_keys|known_hosts)|id_rsa|id_dsa|\\.pem$|\\.key$|\\.ppk$|web\\.config|applicationHost\\.config|\\.htpasswd|\\.htaccess|docker-compose\\.yml|\\.npmrc|\\.pypirc|credentials\\.xml|secret|private_key)"
+    },
+
+    {
+      "id": "CONFIG_001",
+      "name": "Config / Source Code Exposure",
+      "severity": "high",
+      "description": "Kaynak kod, ortam değişkeni veya yapılandırma dosyasına erişim girişimi",
+      "regex": "(?i)(\\.env(\\.local|\\.prod|\\.dev|\\.example)?$|settings\\.py$|config\\.php$|database\\.yml$|secrets\\.yml$|\\.git/config|composer\\.json$|package\\.json$|Gemfile$|requirements\\.txt$|application\\.properties$|appsettings\\.json$|wp-config\\.php|\\.DS_Store$)"
+    }
+  ]
+}

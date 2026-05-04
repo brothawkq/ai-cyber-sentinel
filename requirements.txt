@@ -1,0 +1,30 @@
+# ─────────────────────────────────────────────────────────────
+# AI Cyber Sentinel v2.0 — Bağımlılık Listesi
+# Kurulum: pip install -r requirements.txt
+# ─────────────────────────────────────────────────────────────
+
+# Veri işleme
+pandas==2.2.2
+numpy==1.26.4
+
+# Yapay Zeka & Makine Öğrenmesi
+scikit-learn==1.5.0       # Log ML + Ağ anomali tespiti
+
+# Dashboard & Görselleştirme
+streamlit==1.35.0
+plotly==5.22.0
+
+# ── YENİ: Katman 1 — Gerçek zamanlı ağ izleme ────────────────
+psutil==5.9.8             # Bağlantılar, portlar, processler (root gerekmez)
+
+# Yardımcı
+python-dotenv==1.0.1
+watchdog==4.0.1
+colorama==0.4.6
+
+# Opsiyonel (Ollama — manuel kurulum gerektirir)
+# ollama==0.2.1
+# ── Rapor Üretimi ─────────────────────────────────────────────
+reportlab==4.2.5          # PDF oluşturma
+openpyxl==3.1.5           # Excel oluşturma + okuma
+requests==2.32.3          # ThreatIntel HTTP sorguları
