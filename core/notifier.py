@@ -303,6 +303,134 @@ class TelegramChannel(NotificationChannel):
 # Bildirim Yöneticisi
 # ─────────────────────────────────────────────────────────────
 
+
+class WebhookChannel(NotificationChannel):
+    """
+    Discord / Slack / Teams / Custom URL webhook desteği.
+
+    Discord  : https://discord.com/api/webhooks/<id>/<token>
+    Slack    : https://hooks.slack.com/services/<token>
+    Teams    : https://outlook.office.com/webhook/<token>
+    Custom   : herhangi bir POST alan URL
+
+    .env ayarları:
+        WEBHOOK_URL              = https://discord.com/api/webhooks/...
+        WEBHOOK_MIN_SEVERITY     = high   (low/medium/high/critical)
+        WEBHOOK_TIMEOUT_SEC      = 10
+    """
+
+    _SEV_ORDER  = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+    _SEV_COLOR  = {
+        "critical": 0xFF3A5C,   # kırmızı
+        "high":     0xFFAA00,   # turuncu
+        "medium":   0x0099FF,   # mavi
+        "low":      0x00CC66,   # yeşil
+    }
+    _SEV_EMOJI  = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🟢"}
+
+    def __init__(self):
+        self._url          = os.getenv("WEBHOOK_URL", "").strip()
+        self._min_severity = os.getenv("WEBHOOK_MIN_SEVERITY", "high").lower().strip()
+        self._timeout      = int(os.getenv("WEBHOOK_TIMEOUT_SEC", "10"))
+
+    def is_configured(self) -> bool:
+        return bool(self._url)
+
+    def send(self, message: "AlertMessage") -> bool:
+        if not self.is_configured():
+            return False
+
+        df = message.events_df
+
+        # Minimum severity filtresi
+        min_order = self._SEV_ORDER.get(self._min_severity, 2)
+        df_filtered = df[
+            df["severity"].apply(lambda s: self._SEV_ORDER.get(str(s).lower(), 0) >= min_order)
+        ]
+        if df_filtered.empty:
+            logger.debug(f"Webhook: min_severity={self._min_severity} — gönderilecek olay yok")
+            return True  # Hata değil, sadece filtreden geçen yok
+
+        top = df_filtered.iloc[0]
+        sev = str(top.get("severity", "medium")).lower()
+
+        payload = self._build_payload(df_filtered, top, sev)
+
+        try:
+            import requests as req_lib
+            resp = req_lib.post(
+                self._url,
+                json=payload,
+                timeout=self._timeout,
+                headers={"Content-Type": "application/json"},
+            )
+            if resp.status_code in (200, 204):
+                logger.info(f"Webhook gönderildi ({resp.status_code}): {len(df_filtered)} olay")
+                return True
+            else:
+                logger.warning(f"Webhook HTTP {resp.status_code}: {resp.text[:200]}")
+                return False
+        except ImportError:
+            logger.error("requests kütüphanesi yüklü değil: pip install requests")
+            return False
+        except Exception as e:
+            logger.error(f"Webhook gönderi hatası: {e}")
+            return False
+
+    def _build_payload(self, df: "pd.DataFrame", top: "pd.Series", sev: str) -> dict:
+        """
+        Discord embed formatında payload üretir.
+        Slack ve Teams için de geçerli bir fallback 'text' alanı içerir.
+        """
+        from html import escape
+
+        color      = self._SEV_COLOR.get(sev, 0x0099FF)
+        emoji      = self._SEV_EMOJI.get(sev, "⚠️")
+        total      = len(df)
+        critical_n = int((df["severity"] == "critical").sum())
+        high_n     = int((df["severity"] == "high").sum())
+
+        # Üst 5 satırı özetle
+        rows_text = ""
+        for _, row in df.head(5).iterrows():
+            r_sev = str(row.get("severity", "")).lower()
+            r_ip  = escape(str(row.get("source_ip", "-")))
+            r_atk = escape(str(row.get("attack_type", "-"))[:40])
+            r_rid = escape(str(row.get("rule_id", "-")))
+            rows_text += f"• `{r_rid}` **{r_atk}** — {r_ip} [{r_sev.upper()}]\n"
+        if total > 5:
+            rows_text += f"_...ve {total - 5} olay daha_"
+
+        plain_text = (
+            f"{emoji} AI Cyber Sentinel Uyarı | "
+            f"{total} olay — {critical_n} kritik, {high_n} yüksek"
+        )
+
+        # Discord embed formatı (Slack/Teams da text alanını kullanır)
+        payload = {
+            "text": plain_text,   # Slack/Teams fallback
+            "embeds": [{           # Discord
+                "title":       f"{emoji} AI Cyber Sentinel — {total} Güvenlik Olayı",
+                "description": rows_text or "Detay yok",
+                "color":       color,
+                "fields": [
+                    {"name": "Kritik",  "value": str(critical_n), "inline": True},
+                    {"name": "Yüksek",  "value": str(high_n),     "inline": True},
+                    {"name": "Toplam",  "value": str(total),       "inline": True},
+                ],
+                "footer":    {"text": "AI Cyber Sentinel"},
+                "timestamp": pd.Timestamp.now(tz="UTC").isoformat(),
+            }],
+            # Slack uyumluluğu için attachments
+            "attachments": [{
+                "color":  f"#{color:06X}",
+                "text":   rows_text,
+                "footer": "AI Cyber Sentinel",
+            }],
+        }
+        return payload
+
+
 class NotificationManager:
     """
     Tüm kanalları yönetir. Eşik aşıldığında otomatik bildirim gönderir.
@@ -319,6 +447,7 @@ class NotificationManager:
         self._channels: list[NotificationChannel] = [
             EmailChannel(),
             TelegramChannel(),
+            WebhookChannel(),
         ]
         # Yapılandırılmış kanalları logla
         for ch in self._channels:

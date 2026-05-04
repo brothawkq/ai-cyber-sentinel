@@ -14,7 +14,9 @@ Değişiklikler:
 import json
 import re
 import logging
+import ipaddress
 from bisect import bisect_left
+from datetime import timedelta
 from pathlib import Path
 from dataclasses import dataclass, field
 
@@ -28,6 +30,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent))
 from config import (
     PATTERNS_FILE, BRUTE_FORCE_THRESHOLD,
     BRUTE_FORCE_WINDOW_MIN, SCAN_THRESHOLD, OLLAMA_ENABLED,
+    ALERT_SUPPRESS_MIN, TRUSTED_IPS_RAW,
 )
 
 logger = logging.getLogger(__name__)
@@ -82,6 +85,10 @@ class DetectionEngine:
     def __init__(self):
         self._rules: list[dict] = self._load_and_compile_rules()
         self._combined_pattern  = self._build_combined_pattern()
+        # Alert suppression: (source_ip, rule_id) -> son gorulme timestamp'i
+        self._suppress_cache: dict[tuple, object] = {}
+        # IP Whitelist: guvenilir aglar/adresler
+        self._trusted_networks: list = self._parse_trusted_ips()
         # ML anomali dedektörü
         try:
             self._ml_detector = MLAnomalyDetector()
@@ -103,6 +110,16 @@ class DetectionEngine:
         if df.empty:
             return pd.DataFrame()
 
+        # IP Whitelist filtresi
+        if self._trusted_networks and "ip" in df.columns:
+            original_len = len(df)
+            df = df[~df["ip"].apply(self._is_trusted)]
+            filtered = original_len - len(df)
+            if filtered:
+                logger.debug(f"Whitelist: {filtered} satir atlatildi (guvenilir IP)")
+            if df.empty:
+                return pd.DataFrame()
+
         logger.info(f"{len(df)} satır analiz ediliyor...")
         events: list[DetectionEvent] = []
 
@@ -117,6 +134,9 @@ class DetectionEngine:
             events.extend(self._scan_with_rules(df))
             events.extend(self._detect_brute_force(df))
             events.extend(self._detect_scanning(df))
+
+        # Alert Suppression
+        events = self._apply_suppression(events)
 
         if self._ai_analyzer and events:
             critical = [e for e in events if e.severity == "critical"]
@@ -150,6 +170,66 @@ class DetectionEngine:
             result = result.sort_values("timestamp", ascending=False).reset_index(drop=True)
 
         return result
+
+    # ── Alert Suppression ─────────────────────────────────────
+
+    def _apply_suppression(self, events: list) -> list:
+        """Aynı (source_ip, rule_id) cifti ALERT_SUPPRESS_MIN dk icinde tekrar gelirse bastir."""
+        if ALERT_SUPPRESS_MIN <= 0:
+            return events
+
+        window = timedelta(minutes=ALERT_SUPPRESS_MIN)
+        filtered = []
+        suppressed = 0
+
+        def _ts_key(e):
+            ts = e.timestamp
+            if ts is None:
+                return pd.Timestamp.min
+            return ts if isinstance(ts, pd.Timestamp) else pd.Timestamp(ts)
+
+        for event in sorted(events, key=_ts_key):
+            key  = (event.source_ip, event.rule_id)
+            ts   = _ts_key(event)
+            last = self._suppress_cache.get(key)
+            if last is None or (ts - last) >= window:
+                filtered.append(event)
+                self._suppress_cache[key] = ts
+            else:
+                suppressed += 1
+
+        if suppressed:
+            logger.debug(
+                f"Suppression: {suppressed}/{len(events)} tekrar alert bastirildı "
+                f"(pencere: {ALERT_SUPPRESS_MIN}dk)"
+            )
+        return filtered
+
+    # ── IP Whitelist ──────────────────────────────────────────
+
+    @staticmethod
+    def _parse_trusted_ips() -> list:
+        """TRUSTED_IPS_RAW stringini ip_network listesine cevirir."""
+        networks = []
+        for entry in TRUSTED_IPS_RAW.split(","):
+            entry = entry.strip()
+            if not entry:
+                continue
+            try:
+                networks.append(ipaddress.ip_network(entry, strict=False))
+            except ValueError:
+                logger.warning(f"Gecersiz TRUSTED_IPS girdisi atlandı: {entry!r}")
+        return networks
+
+    def _is_trusted(self, ip: str) -> bool:
+        """IP adresinin whitelist'te olup olmadigini kontrol eder."""
+        if not self._trusted_networks:
+            return False
+        try:
+            addr = ipaddress.ip_address(ip)
+            return any(addr in net for net in self._trusted_networks)
+        except ValueError:
+            return False
 
     # ── OPTİMİZE: 2 Aşamalı Regex Tarama ────────────────────
     def _scan_with_rules(self, df: pd.DataFrame) -> list[DetectionEvent]:
@@ -232,6 +312,22 @@ class DetectionEngine:
             "id_rsa", ".bak", "wp-login",
             "169.254.169.254", "localhost",
             "base64_decode", "eval(", "system(",
+            # Log4Shell / JNDI
+            "${jndi:", "%24%7bjndi",
+            # Web Shell
+            ".php?cmd=", ".php?exec=", ".asp?cmd=", ".jsp?cmd=",
+            # CRLF
+            "%0d%0a", "%0a%0d",
+            # XXE
+            "<!entity", "system \"", "<!doctype",
+            # Open Redirect (yaygin parametre isimleri)
+            "?url=http", "?redirect=http", "?next=http",
+            "?return_url=http", "?return_url=https",
+            "?callback=http", "?goto=http", "?dest=http",
+            "?forward=http", "?continue=http",
+            # WebShell — .asp/.jsp varyantları
+            ".asp?exec=", ".aspx?cmd=", ".aspx?exec=",
+            ".jsp?exec=", ".jspx?cmd=",
         ]
         return "|".join(re.escape(k) for k in simple_kws)
 

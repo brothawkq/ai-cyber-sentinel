@@ -75,6 +75,13 @@ CREATE INDEX IF NOT EXISTS idx_alerts_timestamp  ON alerts(timestamp);
 CREATE INDEX IF NOT EXISTS idx_alerts_severity   ON alerts(severity);
 CREATE INDEX IF NOT EXISTS idx_alerts_source_ip  ON alerts(source_ip);
 CREATE INDEX IF NOT EXISTS idx_alerts_rule_id    ON alerts(rule_id);
+-- Composite index: get_alerts(days, severity) sorgusunu O(log n)'e indirir.
+-- 100K+ kayıtta WHERE severity = ? AND timestamp >= ? ORDER BY timestamp DESC
+-- tek bir B-tree gecisiyle cozulur.
+CREATE INDEX IF NOT EXISTS idx_alerts_ts_sev
+    ON alerts(timestamp DESC, severity);
+CREATE INDEX IF NOT EXISTS idx_alerts_ip_ts
+    ON alerts(source_ip, timestamp DESC);
 """
 
 

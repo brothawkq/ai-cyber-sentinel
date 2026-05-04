@@ -39,6 +39,16 @@ BRUTE_FORCE_THRESHOLD = 10   # Aynı IP'den N dakikada bu kadar 401 = saldırı
 BRUTE_FORCE_WINDOW_MIN = 5   # Zaman penceresi (dakika)
 SCAN_THRESHOLD = 20          # Aynı IP'den N dakikada bu kadar istek = tarama
 
+# ── Alert Suppression ─────────────────────────────────────────
+# Aynı (source_ip, rule_id) cifti bu sure icinde tekrar gelirse bastir.
+# 0 = suppression devre disi (batch rapor modunda kullanisli).
+ALERT_SUPPRESS_MIN = int(os.getenv("ALERT_SUPPRESS_MIN", "10"))
+
+# ── IP Whitelist ──────────────────────────────────────────────
+# Virgülle ayrilmis IP ve CIDR listesi -- bu adresler hic alert uretmez.
+# Ornek: "127.0.0.1,10.0.0.0/8,192.168.1.0/24"
+TRUSTED_IPS_RAW = os.getenv("TRUSTED_IPS", "127.0.0.1,::1")
+
 # ── Ollama Ayarları ───────────────────────────────────────────
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL    = os.getenv("OLLAMA_MODEL", "llama3")

@@ -16,8 +16,14 @@ from collections import deque
 
 import numpy as np
 import pandas as pd
+from pathlib import Path
 from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import StandardScaler
+try:
+    import joblib
+    _JOBLIB_OK = True
+except ImportError:
+    _JOBLIB_OK = False
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +42,9 @@ class NetworkAnomalyDetector:
     Puan eşiğin altındaysa anomali ilan edilir.
     """
 
+    # Model dosyası — yeniden baslatmada sifirdan ogrenmesin
+    _MODEL_PATH = Path(__file__).resolve().parent.parent / "data" / "net_anomaly_model.pkl"
+
     MIN_SAMPLES   = 20       # Model için minimum snapshot sayısı
     WINDOW_SIZE   = 100      # Kaç snapshot tutulacak
     SCORE_THRESH  = -0.55    # Bu değerin altı anomali
@@ -48,6 +57,8 @@ class NetworkAnomalyDetector:
         self._prev_bytes_sent: int = 0
         self._prev_bytes_recv: int = 0
         self._trained = False
+        # Önceki oturumdan model varsa yükle
+        self._load_model()
 
     def add_snapshot(self, snapshot: dict) -> dict | None:
         """
@@ -128,6 +139,7 @@ class NetworkAnomalyDetector:
             self._model.fit(X_scaled)
             self._trained = True
             logger.debug(f"NetworkML modeli eğitildi — {len(self._history)} örnek")
+            self._save_model()
         except Exception as e:
             logger.error(f"NetworkML eğitim hatası: {e}")
 
@@ -164,6 +176,33 @@ class NetworkAnomalyDetector:
         except Exception as e:
             logger.error(f"NetworkML skor hatası: {e}")
         return None
+
+    def _save_model(self) -> None:
+        """Egitilmis modeli diske kaydet (graceful — hata olursa devam et)."""
+        if not _JOBLIB_OK or self._model is None:
+            return
+        try:
+            self._MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+            joblib.dump(
+                {"model": self._model, "scaler": self._scaler, "trained": True},
+                self._MODEL_PATH,
+            )
+            logger.debug(f"NetworkML model kaydedildi: {self._MODEL_PATH}")
+        except Exception as e:
+            logger.warning(f"NetworkML model kayit hatasi: {e}")
+
+    def _load_model(self) -> None:
+        """Disk'ten onceki modeli yukle (graceful — dosya yoksa sifirdan baslar)."""
+        if not _JOBLIB_OK or not self._MODEL_PATH.exists():
+            return
+        try:
+            data = joblib.load(self._MODEL_PATH)
+            self._model   = data["model"]
+            self._scaler  = data["scaler"]
+            self._trained = data.get("trained", False)
+            logger.info(f"NetworkML model yuklenidi: {self._MODEL_PATH}")
+        except Exception as e:
+            logger.warning(f"NetworkML model yuklenemedi, sifirdan baslanacak: {e}")
 
     @staticmethod
     def _to_feature_matrix(vectors: list[dict]) -> np.ndarray:
