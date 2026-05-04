@@ -409,6 +409,170 @@ class TestAttackPatterns:
 # Doğrudan Çalıştırma: python tests/test_detection.py
 # ─────────────────────────────────────────────────────────────
 
+
+# ─────────────────────────────────────────────────────────────
+# 7. Saldırı Pattern Tespiti — Her kural için birim testleri
+# ─────────────────────────────────────────────────────────────
+
+class TestAttackPatternDetections:
+    """Her saldırı kuralının tetiklendiğini doğrular."""
+
+    def _engine(self):
+        return DetectionEngine()
+
+    def _df_for_path(self, path, status=200, ua="Mozilla/5.0", ip="1.2.3.4"):
+        now = pd.Timestamp.now(tz="UTC")
+        return pd.DataFrame([{
+            "ip": ip, "method": "GET", "path": path,
+            "status": status, "size": 100,
+            "user_agent": ua, "referer": "-",
+            "timestamp": now, "hour": now.hour,
+            "is_error": status >= 400,
+            "is_auth_fail": status == 401,
+            "full_request": path + " " + ua,
+            "time": now.strftime("%d/%b/%Y:%H:%M:%S +0000"),
+            "ident": "-", "user": "-",
+        }])
+
+    def _rule_hit(self, df, rule_prefix):
+        alerts = self._engine().analyze(df)
+        if alerts.empty:
+            return False
+        return alerts["rule_id"].str.startswith(rule_prefix).any()
+
+    def test_sqli_union_select(self):
+        df = self._df_for_path("/page?id=1 UNION SELECT username,password FROM users--")
+        assert self._rule_hit(df, "SQLI"), "UNION SELECT tespiti basarisiz"
+
+    def test_sqli_in_user_agent(self):
+        df = self._df_for_path("/index.php", ua="sqlmap/1.5 UNION SELECT 1,2,3--")
+        assert self._rule_hit(df, "SQLI"), "UA icindeki SQLi tespiti basarisiz"
+
+    def test_xss_script_tag(self):
+        df = self._df_for_path("/search?q=<script>alert(1)</script>")
+        assert self._rule_hit(df, "XSS"), "<script> XSS tespiti basarisiz"
+
+    def test_xss_onerror(self):
+        df = self._df_for_path("/img?src=x onerror=alert(document.cookie)")
+        assert self._rule_hit(df, "XSS"), "onerror XSS tespiti basarisiz"
+
+    def test_path_traversal_dotdot(self):
+        df = self._df_for_path("/files/../../../etc/passwd")
+        assert self._rule_hit(df, "PATH"), "../ path traversal tespiti basarisiz"
+
+    def test_path_traversal_encoded(self):
+        df = self._df_for_path("/files/%2e%2e/%2e%2e/etc/shadow")
+        assert self._rule_hit(df, "PATH"), "URL-encoded path traversal basarisiz"
+
+    def test_lfi_etc_passwd(self):
+        df = self._df_for_path("/page?file=/etc/passwd")
+        result = self._rule_hit(df, "LFI") or self._rule_hit(df, "PATH")
+        assert result, "/etc/passwd LFI tespiti basarisiz"
+
+    def test_cmd_injection_semicolon(self):
+        df = self._df_for_path("/exec?cmd=ls;cat+/etc/passwd")
+        assert self._rule_hit(df, "CMD"), "Semicolon cmd injection basarisiz"
+
+    def test_rce_eval(self):
+        df = self._df_for_path("/vuln.php?code=eval(base64_decode('dGVzdA=='))")
+        result = self._rule_hit(df, "RCE") or self._rule_hit(df, "CMD")
+        assert result, "eval() RCE tespiti basarisiz"
+
+    def test_ssrf_169_254(self):
+        df = self._df_for_path("/fetch?url=http://169.254.169.254/latest/meta-data/")
+        assert self._rule_hit(df, "SSRF"), "AWS metadata SSRF tespiti basarisiz"
+
+    def test_scanner_nikto_ua(self):
+        df = self._df_for_path("/", ua="Nikto/2.1.6")
+        assert self._rule_hit(df, "SCAN"), "Nikto scanner UA tespiti basarisiz"
+
+    def test_sensitive_file_git(self):
+        df = self._df_for_path("/.git/config")
+        result = (self._rule_hit(df, "BACKUP") or self._rule_hit(df, "CONFIG")
+                  or self._rule_hit(df, "SENS"))
+        assert result, ".git/config tespiti basarisiz"
+
+    def test_sensitive_file_env(self):
+        df = self._df_for_path("/.env")
+        result = (self._rule_hit(df, "BACKUP") or self._rule_hit(df, "CONFIG")
+                  or self._rule_hit(df, "SENS"))
+        assert result, ".env tespiti basarisiz"
+
+    def test_clean_url_no_false_positive(self):
+        df = self._df_for_path("/api/v1/products?category=electronics&page=2")
+        alerts = self._engine().analyze(df)
+        rule_alerts = alerts[~alerts["rule_id"].str.startswith("ML")] if not alerts.empty else alerts
+        assert rule_alerts.empty, f"Temiz URL icin yanlis alarm: {rule_alerts['rule_id'].tolist() if not rule_alerts.empty else []}"
+
+
+# ─────────────────────────────────────────────────────────────
+# 8. Entegrasyon Testi — Uctan uca pipeline dogrulamasi
+# ─────────────────────────────────────────────────────────────
+
+class TestIntegration:
+    """LogParser -> DetectionEngine -> SentinelDB tam pipeline."""
+
+    def _get_db(self):
+        import tempfile
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        from core.database import SentinelDB
+        return SentinelDB(tmp.name)
+
+    def test_full_pipeline_log_to_db(self):
+        df_parsed = _get_parsed_df()
+        alerts    = DetectionEngine().analyze(df_parsed)
+        db        = self._get_db()
+        if not alerts.empty:
+            saved = db.save_alerts(alerts)
+            assert saved > 0, "DB'ye hic alert kaydedilemedi"
+            retrieved = db.get_alerts(limit=100, days=365)  # sample log ~60+ days old
+            assert not retrieved.empty, "DB'den alert alinamadi"
+            assert "source_ip" in retrieved.columns
+
+    def test_duplicate_run_no_db_growth(self):
+        df_parsed = _get_parsed_df()
+        alerts    = DetectionEngine().analyze(df_parsed)
+        if alerts.empty:
+            return
+        db     = self._get_db()
+        saved1 = db.save_alerts(alerts)
+        saved2 = db.save_alerts(alerts)
+        assert saved2 == 0, f"Duplicate alert kaydedildi: {saved2}"
+
+    def test_alert_schema_has_required_columns(self):
+        df_parsed = _get_parsed_df()
+        alerts    = DetectionEngine().analyze(df_parsed)
+        if alerts.empty:
+            return
+        required = {"timestamp", "source_ip", "attack_type",
+                    "severity", "description", "evidence", "rule_id"}
+        missing = required - set(alerts.columns)
+        assert not missing, f"Eksik sutunlar: {missing}"
+
+    def test_severity_values_are_valid(self):
+        df_parsed = _get_parsed_df()
+        alerts    = DetectionEngine().analyze(df_parsed)
+        if alerts.empty:
+            return
+        valid = {"low", "medium", "high", "critical"}
+        invalid = set(alerts["severity"].unique()) - valid
+        assert not invalid, f"Gecersiz severity: {invalid}"
+
+    def test_ml_plus_rules_sort_order(self):
+        """BUG #T1 Regresyon: ML sonrasi sirala bozulmamali."""
+        df_parsed = _get_parsed_df()
+        alerts    = DetectionEngine().analyze(df_parsed)
+        if len(alerts) < 2 or "timestamp" not in alerts.columns:
+            return
+        ts = alerts["timestamp"].dropna()
+        if len(ts) < 2:
+            return
+        for i in range(len(ts) - 1):
+            assert ts.iloc[i] >= ts.iloc[i + 1], (
+                f"Siralama bozuk @ {i}: {ts.iloc[i]} < {ts.iloc[i+1]}"
+            )
+
 if __name__ == "__main__":
     import logging
     logging.disable(logging.CRITICAL)  # Test sırasında log çıktısını sustur
@@ -491,6 +655,32 @@ if __name__ == "__main__":
     run("unique_ids",                   tp.test_unique_ids)
     run("sqli_catches_union_select",    tp.test_sqli_catches_union_select)
     run("path_traversal_catches_dotdot",tp.test_path_traversal_catches_dotdot)
+
+
+    print("\n-- TestAttackPatternDetections ---------------")
+    ta = TestAttackPatternDetections()
+    run("sqli_union_select",            ta.test_sqli_union_select)
+    run("sqli_in_user_agent",           ta.test_sqli_in_user_agent)
+    run("xss_script_tag",               ta.test_xss_script_tag)
+    run("xss_onerror",                  ta.test_xss_onerror)
+    run("path_traversal_dotdot",        ta.test_path_traversal_dotdot)
+    run("path_traversal_encoded",       ta.test_path_traversal_encoded)
+    run("lfi_etc_passwd",               ta.test_lfi_etc_passwd)
+    run("cmd_injection_semicolon",      ta.test_cmd_injection_semicolon)
+    run("rce_eval",                     ta.test_rce_eval)
+    run("ssrf_169_254",                 ta.test_ssrf_169_254)
+    run("scanner_nikto_ua",             ta.test_scanner_nikto_ua)
+    run("sensitive_file_git",           ta.test_sensitive_file_git)
+    run("sensitive_file_env",           ta.test_sensitive_file_env)
+    run("clean_url_no_false_positive",  ta.test_clean_url_no_false_positive)
+
+    print("\n-- TestIntegration ---------------------------")
+    ti = TestIntegration()
+    run("full_pipeline_log_to_db",      ti.test_full_pipeline_log_to_db)
+    run("duplicate_run_no_db_growth",   ti.test_duplicate_run_no_db_growth)
+    run("alert_schema_has_required",    ti.test_alert_schema_has_required_columns)
+    run("severity_values_are_valid",    ti.test_severity_values_are_valid)
+    run("ml_plus_rules_sort_order",     ti.test_ml_plus_rules_sort_order)
 
     print(f"""
 ══════════════════════════════════════════

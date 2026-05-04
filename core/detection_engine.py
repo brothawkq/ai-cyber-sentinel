@@ -142,6 +142,13 @@ class DetectionEngine:
         except Exception as e:
             logger.warning(f"ML tespiti atlandı: {e}")
 
+        # DÜZELTME (BUG #T1 — test_results_sorted_descending):
+        # ML eventleri concat sonrası sort bozuluyordu.
+        # Kural bazlı sort + ML concat = sırasız sonuç.
+        # Artık tüm kaynaklar birleştirildikten SONRA tek seferde sort yapılıyor.
+        if not result.empty and "timestamp" in result.columns:
+            result = result.sort_values("timestamp", ascending=False).reset_index(drop=True)
+
         return result
 
     # ── OPTİMİZE: 2 Aşamalı Regex Tarama ────────────────────
@@ -184,8 +191,13 @@ class DetectionEngine:
         # Aşama 2: Sadece candidate satırlarda kural eşleştirme
         for rule in self._rules:
             pattern = rule["_compiled"]
-            mask    = candidates["full_request"].apply(
-                lambda x: bool(pattern.search(x)) if isinstance(x, str) else False
+            # full_request = path + " " + user_agent şeklinde birleştirilmiş.
+            # "$" çapası olan pattern'lar (örn: \.env$) full_request'te
+            # user_agent yüzünden eşleşemez — bu nedenle path'i ayrıca kontrol et.
+            _match_fn = lambda x: bool(pattern.search(x)) if isinstance(x, str) else False
+            mask = (
+                candidates["full_request"].apply(_match_fn)
+                | candidates["path"].fillna("").apply(_match_fn)
             )
             # DÜZELTME (PERF): iterrows() yerine itertuples() — 3-5x daha hızlı
             _cols = ["timestamp", "ip", "full_request"]
@@ -216,7 +228,7 @@ class DetectionEngine:
             "../", "%2e%2e", "etc/passwd", "shadow",
             "<script", "javascript:", "onerror=",
             "php://", "data://", "file:///",
-            "nikto", "sqlmap", ".git/HEAD", ".env",
+            "nikto", "sqlmap", ".git/HEAD", ".git/", ".env",
             "id_rsa", ".bak", "wp-login",
             "169.254.169.254", "localhost",
             "base64_decode", "eval(", "system(",
