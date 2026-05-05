@@ -1,0 +1,26 @@
+# ─────────────────────────────────────────────────────────────
+# AI Cyber Sentinel — Geliştirme & Test Bağımlılıkları
+# Kurulum: pip install -r requirements-dev.txt
+#
+# Üretim kurulumu için: pip install -r requirements.txt
+# ─────────────────────────────────────────────────────────────
+
+# Üretim bağımlılıklarını da kur
+-r requirements.txt
+
+# ── Test Altyapısı ────────────────────────────────────────────
+pytest==8.2.2             # Test çalıştırıcı
+pytest-cov==5.0.0         # Kod kapsam raporu
+pytest-timeout==2.3.1     # Sonsuz döngüye giren testler için zaman aşımı
+pytest-mock==3.14.0       # Mock ve patch yardımcıları
+
+# ── Kod Kalitesi ──────────────────────────────────────────────
+ruff==0.4.10              # Hızlı linter + formatter (flake8 + black alternatifi)
+mypy==1.10.1              # Statik tip denetleyici
+
+# ── Güvenlik Taraması ─────────────────────────────────────────
+bandit==1.7.9             # Python güvenlik açığı tarayıcısı
+
+# ── Profiling (opsiyonel) ─────────────────────────────────────
+# memory-profiler==0.61.0  # RAM kullanımı analizi
+# line-profiler==4.1.2     # Satır bazlı performans profili

@@ -9,6 +9,7 @@ numpy==1.26.4
 
 # Yapay Zeka & Makine Öğrenmesi
 scikit-learn==1.5.0       # Log ML + Ağ anomali tespiti
+joblib==1.4.2             # Model persistence (save/load sklearn models)
 
 # Dashboard & Görselleştirme
 streamlit==1.35.0

@@ -35,6 +35,12 @@ import pandas as pd
 from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import StandardScaler
 
+try:
+    import joblib
+    _JOBLIB_AVAILABLE = True
+except ImportError:
+    _JOBLIB_AVAILABLE = False
+
 # DÜZELTME (BUG #10): Modül seviyesinde pre-compile → her satır için re.search yok
 _BOT_UA_PATTERN = re.compile(
     r"bot|crawler|spider|python|curl|wget|scan|nikto|sqlmap",
@@ -45,6 +51,10 @@ import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
 logger = logging.getLogger(__name__)
+
+_MODEL_PATH  = Path(__file__).resolve().parent.parent / "data" / "log_anomaly_model.pkl"
+_SCALER_PATH = Path(__file__).resolve().parent.parent / "data" / "log_anomaly_scaler.pkl"
+
 
 
 class MLAnomalyDetector:
@@ -70,6 +80,8 @@ class MLAnomalyDetector:
         self._model:  IsolationForest | None = None
         self._scaler: StandardScaler | None  = None
         self._feature_names: list[str]       = []
+        # Persist edilmiş model varsa yükle (hızlı başlangıç)
+        self._load_model()
 
     # ── Dışa Açık Metot ───────────────────────────────────────
 
@@ -227,8 +239,44 @@ class MLAnomalyDetector:
         )
         labels = self._model.fit_predict(X)
         scores = self._model.score_samples(X)  # Daha negatif = daha anormal
-
+        self._save_model()
         return scores, labels
+
+    def _save_model(self) -> None:
+        """
+        Eğitilen modeli ve scaler'ı diske kaydeder.
+        Graceful degradation: joblib yoksa veya disk hatası olursa sessizce atlanır.
+        """
+        if not _JOBLIB_AVAILABLE or self._model is None:
+            return
+        try:
+            _MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+            joblib.dump(self._model,  _MODEL_PATH)
+            joblib.dump(self._scaler, _SCALER_PATH)
+            joblib.dump(self._feature_names, _MODEL_PATH.with_suffix('.features.pkl'))
+            logger.info(f"Log ML modeli kaydedildi: {_MODEL_PATH}")
+        except Exception as e:
+            logger.warning(f"Model kaydetme hatası (graceful): {e}")
+
+    def _load_model(self) -> None:
+        """
+        Disk'ten kaydedilmiş modeli yükler.
+        Model yoksa veya hata olursa başlangıç None değerleri korunur.
+        """
+        if not _JOBLIB_AVAILABLE:
+            return
+        try:
+            if _MODEL_PATH.exists() and _SCALER_PATH.exists():
+                self._model         = joblib.load(_MODEL_PATH)
+                self._scaler        = joblib.load(_SCALER_PATH)
+                feat_path = _MODEL_PATH.with_suffix('.features.pkl')
+                if feat_path.exists():
+                    self._feature_names = joblib.load(feat_path)
+                logger.info(f"Log ML modeli yüklendi: {_MODEL_PATH}")
+        except Exception as e:
+            logger.warning(f"Model yükleme hatası, sıfırdan eğitilecek: {e}")
+            self._model  = None
+            self._scaler = None
 
     def anomalies_to_events(self, anomalies_df: pd.DataFrame) -> pd.DataFrame:
         """

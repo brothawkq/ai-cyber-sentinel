@@ -130,10 +130,12 @@ class DetectionEngine:
                 events.extend(self._scan_with_rules(batch))
                 events.extend(self._detect_brute_force(batch))
                 events.extend(self._detect_scanning(batch))
+                events.extend(self._detect_credential_stuffing(batch))
         else:
             events.extend(self._scan_with_rules(df))
             events.extend(self._detect_brute_force(df))
             events.extend(self._detect_scanning(df))
+            events.extend(self._detect_credential_stuffing(df))
 
         # Alert Suppression
         events = self._apply_suppression(events)
@@ -389,6 +391,86 @@ class DetectionEngine:
                     rule_id="SCAN_002",
                 ))
         return events
+
+
+    def _detect_credential_stuffing(self, df: pd.DataFrame) -> list["DetectionEvent"]:
+        """
+        Credential Stuffing tespiti: Birden fazla farklı IP aynı login
+        endpoint'ine kısa sürede yoğun 401 yanıtı alıyorsa → hesap doldurmak için
+        çalıntı kimlik bilgileri kullanılıyor olabilir.
+
+        Brute Force'tan farkı:
+            - Brute Force: TEK IP → çok 401 (aynı hesaba sürekli deneme)
+            - Cred Stuffing: ÇOK IP → AYNI endpoint → çok 401 (farklı hesaplara deneme)
+
+        Konfigürasyon (config.py):
+            CRED_STUFF_THRESHOLD  : Eşik değer — N farklı IP → alert
+            CRED_STUFF_WINDOW_MIN : Zaman penceresi (dakika)
+            LOGIN_PATHS           : İzlenecek endpoint listesi
+
+        Returns:
+            Tespit edilen credential stuffing saldırıları listesi
+        """
+        from config import CRED_STUFF_MIN_IPS, CRED_STUFF_WINDOW_MIN, LOGIN_PATHS
+
+        events: list["DetectionEvent"] = []
+        if df.empty or "status" not in df.columns:
+            return events
+
+        # Sadece 401/403 yanıtlı istekleri al
+        auth_fail = df[df["status"].astype(str).isin(["401", "403"])].copy()
+        if auth_fail.empty:
+            return events
+
+        # Login endpoint'lerini filtrele
+        login_mask = auth_fail["path"].str.contains(
+            "|".join(LOGIN_PATHS), case=False, na=False, regex=True
+        )
+        login_fails = auth_fail[login_mask]
+        if login_fails.empty:
+            return events
+
+        # Zaman penceresi içindeki farklı IP sayısını endpoint bazında say
+        window = pd.Timedelta(minutes=CRED_STUFF_WINDOW_MIN)
+        now    = login_fails["timestamp"].max()
+        if pd.isna(now):
+            return events
+
+        recent = login_fails[login_fails["timestamp"] >= (now - window)]
+        if recent.empty:
+            return events
+
+        # Her login endpoint için farklı saldırgan IP sayısını hesapla
+        endpoint_stats = (
+            recent.groupby("path")
+            .agg(unique_ips=("ip", "nunique"), total_fails=("ip", "count"))
+            .reset_index()
+        )
+
+        for _, row in endpoint_stats.iterrows():
+            if row["unique_ips"] < CRED_STUFF_MIN_IPS:
+                continue
+            # En aktif IP'yi tespit et (temsili gösterim için)
+            top_ip = (
+                recent[recent["path"] == row["path"]]
+                .groupby("ip").size().idxmax()
+            )
+            events.append(DetectionEvent(
+                timestamp   = now,
+                source_ip   = top_ip,
+                attack_type = "Credential Stuffing",
+                severity    = "critical",
+                description = (
+                    f"Credential Stuffing tespiti: {row['unique_ips']} farklı IP, "
+                    f"{CRED_STUFF_WINDOW_MIN} dakika içinde '{row['path']}' "
+                    f"endpoint'ine {row['total_fails']} başarısız giriş yaptı."
+                ),
+                evidence    = f"path={row['path']} | unique_ips={row['unique_ips']} | total_fails={row['total_fails']}",
+                rule_id     = "CRED_STUFF_001",
+            ))
+
+        return events
+
 
     def _get_ai_summary(self, event: DetectionEvent) -> str:
         if not self._ai_analyzer:

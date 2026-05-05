@@ -5,6 +5,7 @@ DEĞİŞİKLİK: __main__ bloğu artık sonsuz döngüde çalışır (3sn'de dur
 Streamlit entegrasyonu için session_state tabanlı singleton pattern eklendi.
 """
 
+import os
 import time
 import threading
 import logging
@@ -42,7 +43,8 @@ class LogWatcher:
         self.poll_interval = poll_interval
         self._stop_event   = threading.Event()
         self._thread: threading.Thread | None = None
-        self._file_pos: int = 0
+        self._file_pos: int  = 0
+        self._file_inode: int = 0   # Log rotation tespiti için inode takibi
         self._use_watchdog = self._check_watchdog()
 
         # DÜZELTME (BUG #3): DetectionEngine ve LogParser her poll döngüsünde
@@ -89,9 +91,12 @@ class LogWatcher:
 
     def _seek_to_end(self) -> None:
         if self.log_path.exists():
-            self._file_pos = self.log_path.stat().st_size
+            stat = self.log_path.stat()
+            self._file_pos   = stat.st_size
+            self._file_inode = stat.st_ino
         else:
-            self._file_pos = 0
+            self._file_pos   = 0
+            self._file_inode = 0
 
     def _watch_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -104,12 +109,32 @@ class LogWatcher:
     def _check_for_new_lines(self) -> None:
         if not self.log_path.exists():
             return
-        current_size = self.log_path.stat().st_size
-        if current_size < self._file_pos:
-            logger.info("Log dosyası rotate edildi, baştan okunuyor.")
-            self._file_pos = 0
+        try:
+            stat = self.log_path.stat()
+        except OSError:
+            return
+        current_size  = stat.st_size
+        current_inode = stat.st_ino
+
+        # ── Log Rotation Tespiti (inode değişimi VEYA küçülen boyut) ──
+        # Logrotate yeni dosya oluştururken inode değişir.
+        # Truncate durumunda (copytruncate) boyut küçülür.
+        rotated = (
+            (self._file_inode != 0 and current_inode != self._file_inode)
+            or current_size < self._file_pos
+        )
+        if rotated:
+            logger.info(
+                f"Log dosyası rotate edildi "
+                f"(inode: {self._file_inode}→{current_inode}, "
+                f"pos: {self._file_pos}→0). Baştan okunuyor."
+            )
+            self._file_pos   = 0
+            self._file_inode = current_inode
+
         if current_size == self._file_pos:
             return
+
         new_lines = self._read_new_lines()
         if new_lines:
             logger.info(f"{len(new_lines)} yeni satır tespit edildi.")
@@ -119,10 +144,15 @@ class LogWatcher:
         new_lines = []
         try:
             with open(self.log_path, "r", encoding="utf-8", errors="replace") as f:
+                # İnode'u dosyayı açtıktan sonra al — race condition'ı minimize et
+                try:
+                    self._file_inode = os.fstat(f.fileno()).st_ino
+                except OSError:
+                    pass
                 f.seek(self._file_pos)
-                content = f.read()
+                chunk = f.read()
                 self._file_pos = f.tell()
-            new_lines = [l.strip() for l in content.splitlines() if l.strip()]
+            new_lines = [l.strip() for l in chunk.splitlines() if l.strip()]
         except OSError as e:
             logger.error(f"Dosya okuma hatası: {e}")
         return new_lines
