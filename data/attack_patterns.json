@@ -110,14 +110,6 @@
       "description": "Kullaniciyi kotu amacli siteye yonlendirme — phishing ve token hırsızlığında kullanilir.",
       "regex": "(?i)[?&](url|redirect|return|next|goto|dest|destination|redir|redirect_uri|callback|return_url|continue|forward|location)=(https?:)?//(?!(?:localhost|127\\.|10\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.)\\w)",
       "field": "full_request"
-    },
-    {
-      "id": "VERB_001",
-      "name": "HTTP Verb Tampering",
-      "severity": "medium",
-      "description": "TRACE/TRACK/CONNECT gibi tehlikeli HTTP metodları veya WebDAV verb'leri tespit edildi. XST ve CSRF saldırılarında kullanılır.",
-      "regex": "^(TRACE|TRACK|CONNECT|PROPFIND|PROPPATCH|MKCOL|COPY|MOVE|LOCK|UNLOCK|DEBUG)$",
-      "field": "method"
     }
   ]
 }

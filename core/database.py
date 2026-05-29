@@ -49,15 +49,13 @@ CREATE TABLE IF NOT EXISTS alerts (
     description   TEXT,
     evidence      TEXT,
     rule_id       TEXT,
-    ai_summary    TEXT DEFAULT \'\',
+    ai_summary    TEXT DEFAULT '',
     threat_score  INTEGER DEFAULT 0,
-    threat_country TEXT DEFAULT \'\',
-    threat_city   TEXT DEFAULT \'\',
-    threat_isp    TEXT DEFAULT \'\',
-    threat_badge  TEXT DEFAULT \'\',
-    log_source    TEXT DEFAULT \'weblog\',
-    status        TEXT DEFAULT \'open\',
-    notes         TEXT DEFAULT \'\',
+    threat_country TEXT DEFAULT '',
+    threat_city   TEXT DEFAULT '',
+    threat_isp    TEXT DEFAULT '',
+    threat_badge  TEXT DEFAULT '',
+    log_source    TEXT DEFAULT 'weblog',
     UNIQUE (timestamp, source_ip, rule_id)
 );
 
@@ -70,27 +68,21 @@ CREATE TABLE IF NOT EXISTS daily_stats (
     medium        INTEGER DEFAULT 0,
     low           INTEGER DEFAULT 0,
     unique_ips    INTEGER DEFAULT 0,
-    top_attack    TEXT DEFAULT \'\'
+    top_attack    TEXT DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_alerts_timestamp  ON alerts(timestamp);
 CREATE INDEX IF NOT EXISTS idx_alerts_severity   ON alerts(severity);
 CREATE INDEX IF NOT EXISTS idx_alerts_source_ip  ON alerts(source_ip);
 CREATE INDEX IF NOT EXISTS idx_alerts_rule_id    ON alerts(rule_id);
-CREATE INDEX IF NOT EXISTS idx_alerts_status     ON alerts(status);
 -- Composite index: get_alerts(days, severity) sorgusunu O(log n)'e indirir.
+-- 100K+ kayıtta WHERE severity = ? AND timestamp >= ? ORDER BY timestamp DESC
+-- tek bir B-tree gecisiyle cozulur.
 CREATE INDEX IF NOT EXISTS idx_alerts_ts_sev
     ON alerts(timestamp DESC, severity);
 CREATE INDEX IF NOT EXISTS idx_alerts_ip_ts
     ON alerts(source_ip, timestamp DESC);
 """
-
-# ── Şema Migrasyonu (mevcut DB için ALTER TABLE) ──────────────
-_MIGRATIONS = [
-    "ALTER TABLE alerts ADD COLUMN log_source TEXT DEFAULT \'weblog\'",
-    "ALTER TABLE alerts ADD COLUMN status TEXT DEFAULT \'open\'",
-    "ALTER TABLE alerts ADD COLUMN notes TEXT DEFAULT \'\'",
-]
 
 
 class SentinelDB:
@@ -125,6 +117,8 @@ class SentinelDB:
         conn = sqlite3.connect(
             str(self._path),
             check_same_thread=False,
+            # detect_types kaldırıldı — Python 3.12'de timezone offset hatası veriyordu
+            # Timestamp dönüşümü pandas tarafından yapılıyor (get_alerts içinde)
         )
         conn.row_factory = sqlite3.Row
         try:
@@ -141,7 +135,7 @@ class SentinelDB:
 
     def save_alerts(self, df: pd.DataFrame, log_source: str = "weblog") -> int:
         """
-        Uyarı DataFrame\'ini veritabanına kaydeder.
+        Uyarı DataFrame'ini veritabanına kaydeder.
         Aynı (timestamp + source_ip + rule_id) kombinasyonu zaten
         varsa INSERT IGNORE ile atlanır — duplikasyon olmaz.
 
@@ -197,45 +191,16 @@ class SentinelDB:
             self._update_daily_stats()
         return added
 
-    def update_alert_status(self, alert_id: int, status: str, notes: str = "") -> bool:
-        """
-        Bir uyarının durumunu günceller.
-
-        Args:
-            alert_id : alerts.id primary key
-            status   : \'open\' | \'acknowledged\' | \'false_positive\'
-            notes    : Analist notu (opsiyonel)
-
-        Returns:
-            True if successful, False otherwise
-        """
-        valid_statuses = {"open", "acknowledged", "false_positive"}
-        if status not in valid_statuses:
-            logger.warning(f"Geçersiz alert status: {status!r}")
-            return False
-        try:
-            with self._lock:
-                with self._conn() as conn:
-                    conn.execute(
-                        "UPDATE alerts SET status=?, notes=? WHERE id=?",
-                        (status, notes, alert_id)
-                    )
-            logger.info(f"Alert #{alert_id} durumu güncellendi: {status}")
-            return True
-        except Exception as e:
-            logger.error(f"update_alert_status hatası: {e}")
-            return False
-
     def _update_daily_stats(self) -> None:
         """Bugünün özet istatistiklerini günceller."""
         today = datetime.now().strftime("%Y-%m-%d")
         sql_read = """
             SELECT
                 COUNT(*)           AS total,
-                SUM(severity=\'critical\') AS critical,
-                SUM(severity=\'high\')     AS high,
-                SUM(severity=\'medium\')   AS medium,
-                SUM(severity=\'low\')      AS low,
+                SUM(severity='critical') AS critical,
+                SUM(severity='high')     AS high,
+                SUM(severity='medium')   AS medium,
+                SUM(severity='low')      AS low,
                 COUNT(DISTINCT source_ip) AS unique_ips
             FROM alerts
             WHERE DATE(timestamp) = ?
@@ -280,13 +245,11 @@ class SentinelDB:
 
     def get_alerts(
         self,
-        days:        int          = 30,
-        severity:    list | None  = None,
-        attack_type: str  | None  = None,
-        source_ip:   str  | None  = None,
-        log_source:  str  | None  = None,
-        status:      str  | None  = None,
-        limit:       int          = 1000,
+        days:       int    = 30,
+        severity:   list   | None = None,
+        attack_type: str   | None = None,
+        source_ip:  str    | None = None,
+        limit:      int    = 1000,
     ) -> pd.DataFrame:
         """
         Geçmiş uyarıları filtreli olarak döndürür.
@@ -296,12 +259,10 @@ class SentinelDB:
             severity    : Şiddet filtresi ["critical","high",...]
             attack_type : Saldırı türü filtresi
             source_ip   : IP filtresi
-            log_source  : Log kaynağı filtresi ("weblog" | "network")
-            status      : Alert durumu filtresi ("open" | "acknowledged" | "false_positive")
             limit       : Maksimum kayıt sayısı
 
         Returns:
-            Filtrelenmiş uyarılar DataFrame\'i, yeniden eskiye sıralı
+            Filtrelenmiş uyarılar DataFrame'i, yeniden eskiye sıralı
         """
         since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
         conditions = ["DATE(timestamp) >= ?"]
@@ -317,12 +278,6 @@ class SentinelDB:
         if source_ip:
             conditions.append("source_ip = ?")
             params.append(source_ip)
-        if log_source:
-            conditions.append("log_source = ?")
-            params.append(log_source)
-        if status:
-            conditions.append("status = ?")
-            params.append(status)
 
         where = " AND ".join(conditions)
         sql   = f"""
@@ -364,13 +319,13 @@ class SentinelDB:
             return pd.DataFrame()
 
     def get_top_attackers(self, days: int = 30, limit: int = 10) -> pd.DataFrame:
-        """En çok saldıran IP\'leri döndürür."""
+        """En çok saldıran IP'leri döndürür."""
         since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
         sql   = """
             SELECT
                 source_ip,
                 COUNT(*)                           AS total_alerts,
-                SUM(severity = \'critical\')         AS critical_count,
+                SUM(severity = 'critical')         AS critical_count,
                 MAX(threat_score)                  AS max_threat_score,
                 MAX(threat_country)                AS country,
                 MAX(threat_isp)                    AS isp,
@@ -415,47 +370,13 @@ class SentinelDB:
             logger.error(f"get_attack_trends hatası: {e}")
             return pd.DataFrame()
 
-    def get_heatmap_data(self, days: int = 30) -> pd.DataFrame:
-        """
-        Saat × Haftanın günü saldırı yoğunluğu — ısı haritası için.
-
-        Returns:
-            DataFrame with columns: hour (0-23), weekday (0=Mon … 6=Sun), count
-        """
-        since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
-        sql = """
-            SELECT
-                CAST(strftime('%H', timestamp) AS INTEGER) AS hour,
-                CAST(strftime('%w', timestamp) AS INTEGER) AS weekday_sun,
-                COUNT(*) AS count
-            FROM alerts
-            WHERE DATE(timestamp) >= ?
-            GROUP BY hour, weekday_sun
-        """
-        try:
-            with self._conn() as conn:
-                rows = conn.execute(sql, (since,)).fetchall()
-            if not rows:
-                return pd.DataFrame()
-            df = pd.DataFrame([dict(r) for r in rows])
-            # SQLite strftime %w: 0=Sun, 1=Mon … 6=Sat → convert to Mon=0…Sun=6
-            df["weekday"] = (df["weekday_sun"] - 1) % 7
-            return df[["hour", "weekday", "count"]]
-        except Exception as e:
-            logger.error(f"get_heatmap_data hatası: {e}")
-            return pd.DataFrame()
-
-    def get_ip_detail(self, ip: str, days: int = 90) -> pd.DataFrame:
-        """Belirli bir IP için tüm geçmiş uyarıları döndürür."""
-        return self.get_alerts(days=days, source_ip=ip, limit=200)
-
     def get_summary(self) -> dict:
         """Toplam istatistik özeti."""
         sql = """
             SELECT
                 COUNT(*)                       AS total_alerts,
-                SUM(severity = \'critical\')     AS critical,
-                SUM(severity = \'high\')         AS high,
+                SUM(severity = 'critical')     AS critical,
+                SUM(severity = 'high')         AS high,
                 COUNT(DISTINCT source_ip)      AS unique_ips,
                 COUNT(DISTINCT DATE(timestamp)) AS active_days,
                 MIN(timestamp)                 AS first_alert,
@@ -483,17 +404,17 @@ class SentinelDB:
     def cleanup_old_records(self, keep_days: int = 90) -> int:
         """90 günden eski kayıtları temizler, disk kullanımını kontrol eder.
 
-        DÜZELTME (BUG #1): VACUUM, SQLite\'ta açık bir transaction içinde
-        çalışamaz — \'cannot VACUUM from within a transaction\' hatası verir
+        DÜZELTME (BUG #1): VACUUM, SQLite'ta açık bir transaction içinde
+        çalışamaz — 'cannot VACUUM from within a transaction' hatası verir
         ve DELETE sessizce geri alınırdı. Artık:
-          Adım 1 → DELETE kendi transaction\'ında commit edilir.
+          Adım 1 → DELETE kendi transaction'ında commit edilir.
           Adım 2 → VACUUM commit SONRASI, isolation_level=None (autocommit)
                    modunda ayrı bir bağlantıda çalıştırılır.
         """
         cutoff = (datetime.now() - timedelta(days=keep_days)).strftime("%Y-%m-%d")
         deleted = 0
         try:
-            # ── Adım 1: DELETE — transaction\'ını kapatmak için ayrı with bloğu ──
+            # ── Adım 1: DELETE — transaction'ını kapatmak için ayrı with bloğu ──
             with self._lock:
                 with self._conn() as conn:
                     result  = conn.execute(
@@ -501,8 +422,9 @@ class SentinelDB:
                     )
                     deleted = result.rowcount
             # ── Adım 2: VACUUM — transaction DIŞINDA, autocommit modunda ─────
+            # _lock dışında: VACUUM uzun sürebilir, diğer okuma thread'lerini bloklamaz
             if deleted > 0:
-                conn_vac = sqlite3.connect(str(self._path), check_same_thread=False)
+                conn_vac = __import__('sqlite3').connect(str(self._path), check_same_thread=False)
                 conn_vac.isolation_level = None   # autocommit — VACUUM için zorunlu
                 try:
                     conn_vac.execute("VACUUM")
@@ -524,37 +446,13 @@ class SentinelDB:
     # ── Init ──────────────────────────────────────────────────
 
     def _init_db(self) -> None:
-        """Tabloları oluşturur (yoksa), şemayı uygular ve migrasyonları çalıştırır."""
+        """Tabloları oluşturur (yoksa), şemayı uygular."""
         try:
             with self._conn() as conn:
                 conn.executescript(_SCHEMA)
-            # ── Mevcut DB\'ye eksik sütunları ekle (ALTER TABLE migration) ──
-            self._run_migrations()
             logger.info(f"DB hazır: {self._path} ({self.db_size_mb()} MB)")
         except Exception as e:
             logger.error(f"DB init hatası: {e}")
-
-    def _run_migrations(self) -> None:
-        """
-        Mevcut bir DB üzerinde eksik sütunları güvenle ekler.
-        ALTER TABLE IF NOT COLUMN EXISTS SQLite\'ta yok, bu yüzden
-        her migration\'ı doğrudan sqlite3 bağlantısıyla deneriz.
-        Sütun zaten varsa "duplicate column name" hatası — sessizce atlanır.
-        """
-        for migration_sql in _MIGRATIONS:
-            try:
-                # _conn() kullanmıyoruz — orada hata log\'u var, bu normal bir durum
-                conn = sqlite3.connect(str(self._path), check_same_thread=False)
-                try:
-                    conn.execute(migration_sql)
-                    conn.commit()
-                    logger.debug(f"Migrasyon uygulandı: {migration_sql[:60]}...")
-                except sqlite3.OperationalError:
-                    pass   # Sütun zaten mevcut — normal durum
-                finally:
-                    conn.close()
-            except Exception as e:
-                logger.warning(f"Migration atlandı ({e}): {migration_sql[:60]}")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -567,7 +465,7 @@ _instance_lock = threading.Lock()
 
 def get_db() -> SentinelDB:
     """
-    Uygulama genelinde tek SentinelDB instance\'ı döndürür.
+    Uygulama genelinde tek SentinelDB instance'ı döndürür.
     Thread-safe singleton pattern.
     """
     global _instance
@@ -615,6 +513,8 @@ if __name__ == "__main__":
 
     history = db.get_alerts(days=30)
     print(f"\n📋 Son 30 gün: {len(history)} uyarı")
+    if not history.empty:
+        print(history[["timestamp","source_ip","attack_type","severity"]].to_string())
 
     summary = db.get_summary()
     print(f"\n📈 Özet: {summary}")
