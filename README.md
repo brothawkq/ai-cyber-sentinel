@@ -11,7 +11,7 @@ bilinen ve bilinmeyen saldırıları tespit eden yapay zeka destekli güvenlik s
 ![SQLite](https://img.shields.io/badge/DB-SQLite-003B57?style=flat-square&logo=sqlite)
 ![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey?style=flat-square)
 
-**Geliştirici:** Sakarya Üniversitesi — Yönetim Bilişim Sistemleri
+**Geliştirici:** Baran İlgün
 
 </div>
 
